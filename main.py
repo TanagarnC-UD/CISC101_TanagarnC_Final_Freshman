@@ -67,6 +67,7 @@ def index(state: State) -> Page:
     """
     return Page(state, [
                 Header("Dungeon Game"),
+                Row("Earn gold by answering simple arithmetic and exponentation, recruit units, and form a party of 10 to fight enemies!"),
                 Row("You currently have " + str(state.gold) + " gold."),
                 Row(
                     Button("Earn Gold", earn),
@@ -372,6 +373,8 @@ def formation(state: State)  -> Page:
                 Header("Party Formation"),
                 Row("You own " + str(len(state.roster)) + " units total."),
                 Row("You may select up to 10 units to form a party."),
+                Row("Adding rarer units increases the party's overall damage and chance of successful hits."),
+                Row("All units assigned to the party are retired after battle."),
                 Row(Table([
                     [RelatedCheckBox("party", str(unit.unit_id)), unit.name, unit.rarity, unit.attack_power, unit.unit_id]
                     for unit in state.roster],
@@ -390,6 +393,7 @@ def formation(state: State)  -> Page:
 def battle(state: State, party: list[str])  -> Page:
     """
     Checks if party has 1 to 10 members. If yes, allows the user to proceed.
+    User will have to choose rock, paper, or scissors before actual battle if they have a vaild party.
     
     Arguments:
         state: State - State dataclass memory.
@@ -422,6 +426,8 @@ def battle(state: State, party: list[str])  -> Page:
         return Page(state, [
                 Header("Battle"),
                 Row("Enemy " + str(state.enemies_defeated + 1) + " appears with " + str(state.enemy_hp) + " hit points!"),
+                Row("Choose your action!"),
+                Row(SelectBox("player_action", ["Rock", "Paper", "Scissors"], "Rock")),
                 Row(Button("Proceed", battle_proceed))
                 ])
     
@@ -442,7 +448,9 @@ def damage_calcuations(team: list[Unit]) -> float:
 
 def hit_chance_calculations(team: list[Unit]) -> int:
     """
-    Calculates hit chance for success.
+    Calculates hit chance for success, regardless if clash is won.
+    Acts as a fall back if clash lost, and makes the player able to miss even if they win the clash.
+    Max chance without clash bonus is 75%
     
     Arguments:
         team: list[Unit] - The current party of user. Used team instead to avoid errors with checkbox.
@@ -450,9 +458,10 @@ def hit_chance_calculations(team: list[Unit]) -> int:
         int - Hit chance for success.
     """
     hit_chance = 0
-    base_chance = 3
-    two_base_add = 5
-    three_base_add = 9
+    min_chance = 15
+    base_chance = 2
+    two_base_add = 1
+    three_base_add = 2
     rarity_two_total = 0
     rarity_three_total = 0
     for unit in team:
@@ -462,18 +471,24 @@ def hit_chance_calculations(team: list[Unit]) -> int:
             rarity_three_total = rarity_three_total + 1
     for unit in team:
         hit_chance = hit_chance + (base_chance * unit.rarity)
-    hit_chance = hit_chance + (two_base_add * rarity_two_total) + (three_base_add * rarity_three_total)
-    if hit_chance > 95:
-        hit_chance = 95
+    hit_chance = min_chance + hit_chance + (two_base_add * rarity_two_total) + (three_base_add * rarity_three_total)
+    if hit_chance > 75:
+        hit_chance = 75
     return hit_chance
 
 @route
-def battle_proceed(state: State) -> Page:
+def battle_proceed(state: State, player_action: str) -> Page:
     """
     Gets damage and success hit chance, and rolls actual chance of hitting.
-    If the actual hit chance is lower or equal to the success, then it counts as a hit.
-    Lets the enemy take damage and spawn a new enemy if the enemy is defeated.
+    Randomizes enemy action (rock, paper, or scissors) and compares it to the player's.
+    If the player draws or wins, the clash is won and adds 25% to the final hit chance.
+    If the actual hit chance is lower or equal to the success, then it counts as a hit, regardless if the clash is won.
+    Lets the enemy take damage if the hit is a success and spawn a new enemy if the enemy is defeated.
     Clears the party after result.
+    
+    0 - Rock
+    1 - Paper
+    2 - Scissors
     
     Arguments:
         state: State - State dataclass memory.
@@ -482,11 +497,43 @@ def battle_proceed(state: State) -> Page:
     Notice:
         Can not unit test because it is too random.
     """
+    if player_action == "Rock":
+        player_action_numbered = 0
+    elif player_action == "Paper":
+        player_action_numbered = 1
+    elif player_action == "Scissors":
+        player_action_numbered = 2
+    enemy_action_numbered = random.randint(0,2)
+    #Player Win
+    if player_action_numbered == enemy_action_numbered:
+        clash_won = True
+    elif player_action_numbered == 0 and enemy_action_numbered == 2:
+        clash_won = True
+    elif player_action_numbered == 1 and enemy_action_numbered == 0:
+        clash_won = True
+    elif player_action_numbered == 2 and enemy_action_numbered == 1:
+        clash_won = True
+    #Player Lose
+    elif player_action_numbered == 0 and enemy_action_numbered== 1:
+        clash_won = False
+    elif player_action_numbered == 1 and enemy_action_numbered== 2:
+        clash_won = False
+    elif player_action_numbered == 2 and enemy_action_numbered== 0:
+        clash_won = False
     damage = damage_calcuations(state.party)
     hit_chance = hit_chance_calculations(state.party)
+    clash_win_bonus_chance = 25
+    if clash_won:
+        hit_chance = hit_chance + clash_win_bonus_chance
     roll_chance = random.randint(1,100)
     state.party = []
+    #Hit Chance
     if roll_chance <= hit_chance:
+        hit_success = True
+    else:
+        hit_success = False
+    #Clash Win And Hit Success -> Damage
+    if clash_won and hit_success:
         state.enemy_hp = state.enemy_hp - damage
         if state.enemy_hp <= 0:
             base_reward = 50
@@ -496,6 +543,7 @@ def battle_proceed(state: State) -> Page:
             state.gold = state.gold + (base_reward * state.enemies_defeated)
             return Page(state, [
                     Header("Battle"),
+                    Row("Won the clash and landed a hit!"),
                     Row("Enemy defeated!"),
                     Row("You will fight Enemy " + str(state.enemies_defeated + 1) + " next."),
                     Row("Earned " + str(base_reward * state.enemies_defeated) + " gold."),
@@ -504,14 +552,47 @@ def battle_proceed(state: State) -> Page:
         else:
             return Page(state, [
                     Header("Battle"),
-                    Row("Attack success!"),
+                    Row("Won the clash and landed a hit!"),
                     Row("Enemy " + str(state.enemies_defeated + 1) + " survives with " + str(state.enemy_hp) + " hit points left."),
                     Row(Button("Return", index))
                     ])
+    #Clash Lost But Hit Success -> Damage
+    elif not clash_won and hit_success:
+        state.enemy_hp = state.enemy_hp - damage
+        if state.enemy_hp <= 0:
+            base_reward = 50
+            base_health_scale = 50
+            state.enemies_defeated = state.enemies_defeated + 1
+            state.enemy_hp = 100 + (base_health_scale * (state.enemies_defeated + 1))
+            state.gold = state.gold + (base_reward * state.enemies_defeated)
+            return Page(state, [
+                    Header("Battle"),
+                    Row("Lost the clash... but countered!"),
+                    Row("Enemy defeated!"),
+                    Row("You will fight Enemy " + str(state.enemies_defeated + 1) + " next."),
+                    Row("Earned " + str(base_reward * state.enemies_defeated) + " gold."),
+                    Row(Button("Return", index))
+                    ])
+        else:
+            return Page(state, [
+                    Header("Battle"),
+                    Row("Lost the clash... but countered!"),
+                    Row("Enemy " + str(state.enemies_defeated + 1) + " survives with " + str(state.enemy_hp) + " hit points left."),
+                    Row(Button("Return", index))
+                    ])
+    #Clash Won But Hit Failed -> No Damage
+    elif  clash_won and not hit_success:
+        return Page(state, [
+                Header("Battle"),
+                Row("Won the clash but missed your blow."),
+                Row("Enemy " + str(state.enemies_defeated + 1) + " leaves with " + str(state.enemy_hp) + " hit points left."),
+                Row(Button("Return", index))
+                ])
+    #Clash Lost And Hit Failed -> No Damage
     else:
         return Page(state, [
                 Header("Battle"),
-                Row("Attack failed..."),
+                Row("Lost the clash..."),
                 Row("Enemy " + str(state.enemies_defeated + 1) + " leaves with " + str(state.enemy_hp) + " hit points left."),
                 Row(Button("Return", index))
                 ])
@@ -534,13 +615,13 @@ assert_equal(damage_calcuations([unit3]), 30.0)
 assert_equal(damage_calcuations([unit1, unit2, unit3]), 125.0)
 assert_equal(damage_calcuations([]), 0)
 
-assert_equal(hit_chance_calculations([]), 0)
-assert_equal(hit_chance_calculations([unit1]), 3)
-assert_equal(hit_chance_calculations([unit2]), 11)
-assert_equal(hit_chance_calculations([unit3]), 18)
-assert_equal(hit_chance_calculations([unit1, unit2, unit3]), 32)
+assert_equal(hit_chance_calculations([]), 15)
+assert_equal(hit_chance_calculations([unit1]), 15+2)
+assert_equal(hit_chance_calculations([unit2]), 15+4+1)
+assert_equal(hit_chance_calculations([unit3]), 15+6+2)
+assert_equal(hit_chance_calculations([unit1, unit2, unit3]), 15+2+4+1+6+2)
 large_team = [Unit("Sword Guy", 3, 50, i) for i in range(1, 11)]
-assert_equal(hit_chance_calculations(large_team), 95)
+assert_equal(hit_chance_calculations(large_team), 75)
 
 test_check_answer = State(0, 100, 0, [], [], [], 8, 0)
 check_answer(test_check_answer, "8")
@@ -586,4 +667,3 @@ assert_equal(page_battle_valid.state.roster[0].unit_id, 3)
 
 starting = State(0, 100, 0, [], [], [], 0, 0)
 start_server(starting)
-    
